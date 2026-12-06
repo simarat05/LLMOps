@@ -1,0 +1,119 @@
+"""The RAG bot: retrieve passages, ask the local model, return answer + citations."""
+
+import re
+import time
+
+import httpx
+
+OLLAMA_URL = "http://localhost:11434"
+ANSWER_MODEL = "llama3.2:3b"
+TEMPERATURE = 0
+SEED = 0
+TOP_K = 4
+PROMPT_VERSION = "v1"
+RETRIES = 3          # total attempts per model call
+RETRY_PAUSE = 2.0    # seconds between attempts
+
+PROMPTS = {
+    "v1": (
+        "You answer questions about research papers using ONLY the passages below.\n"
+        "Cite every claim with the paper ID and page of the passage it came from, "
+        "written exactly like [ragas, p.3].\n"
+        "If the passages do not contain the answer, say that you cannot answer "
+        "from the passages. Do not use outside knowledge.\n\n"
+        "Passages:\n{passages}\n\n"
+        "Question: {question}\n"
+        "Answer:"
+    ),
+}
+
+CITATION_PATTERN = re.compile(r"\[\s*([A-Za-z0-9_\-]+)\s*,\s*p\.?\s*(\d+)\s*\]")
+
+
+class AnswerError(Exception):
+    """The model could not produce an answer after all retries."""
+
+
+def retrieve(collection, question, top_k=TOP_K):
+    """Return the top_k closest chunks, each with its metadata and distance."""
+    result = collection.query(query_texts=[question], n_results=top_k)
+    chunks = []
+    for chunk_id, text, meta, distance in zip(
+        result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]
+    ):
+        chunks.append(
+            {
+                "chunk_id": chunk_id,
+                "paper_id": meta["paper_id"],
+                "title": meta["title"],
+                "page": meta["page"],
+                "text": text,
+                "distance": distance,
+            }
+        )
+    return chunks
+
+
+def build_prompt(question, chunks, prompt_version=PROMPT_VERSION):
+    """Fill the prompt template with labelled passages and the question."""
+    passages = "\n\n".join(f"[{c['paper_id']}, p.{c['page']}]\n{c['text']}" for c in chunks)
+    return PROMPTS[prompt_version].format(passages=passages, question=question)
+
+
+def extract_citations(answer):
+    """Find every [paper_id, p.N] in the answer. Duplicates are removed, order kept."""
+    seen = []
+    for paper_id, page in CITATION_PATTERN.findall(answer):
+        citation = {"paper_id": paper_id, "page": int(page)}
+        if citation not in seen:
+            seen.append(citation)
+    return seen
+
+
+def ask_ollama(prompt, model=ANSWER_MODEL, http_client=None, retries=RETRIES, pause=RETRY_PAUSE):
+    """Send the prompt to Ollama. Retries a few times, then raises AnswerError."""
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {"temperature": TEMPERATURE, "seed": SEED},
+    }
+    client = http_client or httpx.Client(timeout=180)
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            response = client.post(f"{OLLAMA_URL}/api/chat", json=body)
+            response.raise_for_status()
+            data = response.json()
+            return {
+                "text": data["message"]["content"].strip(),
+                "prompt_tokens": data.get("prompt_eval_count"),
+                "answer_tokens": data.get("eval_count"),
+            }
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            last_error = error
+            if attempt < retries:
+                time.sleep(pause)
+    raise AnswerError(f"Model call failed after {retries} attempts: {last_error!r}")
+
+
+def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VERSION,
+                    http_client=None, pause=RETRY_PAUSE):
+    """Full pipeline for one question. Returns everything needed to score or trace it."""
+    started = time.perf_counter()
+    chunks = retrieve(collection, question, top_k)
+    prompt = build_prompt(question, chunks, prompt_version)
+    reply = ask_ollama(prompt, http_client=http_client, pause=pause)
+    return {
+        "question": question,
+        "answer": reply["text"],
+        "citations": extract_citations(reply["text"]),
+        "retrieved": chunks,
+        "prompt": prompt,
+        "prompt_version": prompt_version,
+        "model": ANSWER_MODEL,
+        "top_k": top_k,
+        "prompt_tokens": reply["prompt_tokens"],
+        "answer_tokens": reply["answer_tokens"],
+        "latency_seconds": round(time.perf_counter() - started, 3),
+    }
