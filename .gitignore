@@ -2,3 +2,5 @@
 .env
 __pycache__/
 data/*.pdf
+.pytest_cache/
+chroma_db/
