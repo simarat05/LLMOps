@@ -9,7 +9,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
 from rag.bot import ANSWER_MODEL, RETRY_PAUSE, TOP_K, AnswerError, answer_question
-from rag.citations import check_citations, corpus_pages
+from rag import tracing
+from rag.citations import corpus_pages
 from rag.ingest import CHROMA_DIR, COLLECTION_NAME
 
 
@@ -33,6 +34,7 @@ def create_app(collection=None, http_client=None, retry_pause=RETRY_PAUSE):
                 raise RuntimeError("No indexed papers found. Run: python -m rag.ingest") from error
         app.state.corpus = corpus_pages(app.state.collection)
         yield
+        tracing.flush()
 
     app = FastAPI(title="RAG Quality Gate bot", lifespan=lifespan)
     app.state.collection = collection
@@ -55,13 +57,11 @@ def create_app(collection=None, http_client=None, retry_pause=RETRY_PAUSE):
                 top_k=request.top_k,
                 http_client=http_client,
                 pause=retry_pause,
+                corpus=app.state.corpus,
             )
         except AnswerError as error:
             raise HTTPException(status_code=502, detail=str(error))
 
-        result["citation_check"] = check_citations(
-            result["citations"], app.state.corpus, result["retrieved"]
-        )
         return result
 
     return app

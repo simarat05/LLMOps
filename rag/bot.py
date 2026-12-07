@@ -5,6 +5,9 @@ import time
 
 import httpx
 
+from rag import tracing
+from rag.citations import check_citations
+
 OLLAMA_URL = "http://localhost:11434"
 ANSWER_MODEL = "llama3.2:3b"
 TEMPERATURE = 0
@@ -98,22 +101,70 @@ def ask_ollama(prompt, model=ANSWER_MODEL, http_client=None, retries=RETRIES, pa
 
 
 def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VERSION,
-                    http_client=None, pause=RETRY_PAUSE):
-    """Full pipeline for one question. Returns everything needed to score or trace it."""
+                    http_client=None, pause=RETRY_PAUSE, corpus=None):
+    """Full pipeline for one question. Returns everything needed to score or trace it.
+
+    Pass `corpus` (from corpus_pages) to also run the citation check.
+    """
     started = time.perf_counter()
-    chunks = retrieve(collection, question, top_k)
-    prompt = build_prompt(question, chunks, prompt_version)
-    reply = ask_ollama(prompt, http_client=http_client, pause=pause)
-    return {
-        "question": question,
-        "answer": reply["text"],
-        "citations": extract_citations(reply["text"]),
-        "retrieved": chunks,
-        "prompt": prompt,
-        "prompt_version": prompt_version,
-        "model": ANSWER_MODEL,
-        "top_k": top_k,
-        "prompt_tokens": reply["prompt_tokens"],
-        "answer_tokens": reply["answer_tokens"],
-        "latency_seconds": round(time.perf_counter() - started, 3),
-    }
+    settings = {"prompt_version": prompt_version, "model": ANSWER_MODEL, "top_k": top_k}
+
+    with tracing.observation("ask", input=question, metadata=settings) as root:
+        trace_id = tracing.current_trace_id()
+
+        with tracing.observation("retrieve", as_type="retriever", input=question) as step:
+            chunks = retrieve(collection, question, top_k)
+            step.update(output=chunks)
+
+        prompt = build_prompt(question, chunks, prompt_version)
+
+        with tracing.observation(
+            "generate",
+            as_type="generation",
+            model=ANSWER_MODEL,
+            model_parameters={"temperature": TEMPERATURE, "seed": SEED},
+            input=prompt,
+            metadata={"prompt_version": prompt_version},
+        ) as step:
+            try:
+                reply = ask_ollama(prompt, http_client=http_client, pause=pause)
+            except AnswerError as error:
+                step.update(level="ERROR", status_message=str(error))
+                root.update(level="ERROR", status_message=str(error))
+                raise
+            usage = {"input": reply["prompt_tokens"], "output": reply["answer_tokens"]}
+            step.update(
+                output=reply["text"],
+                usage_details={k: v for k, v in usage.items() if isinstance(v, int)},
+            )
+
+        result = {
+            "question": question,
+            "answer": reply["text"],
+            "citations": extract_citations(reply["text"]),
+            "retrieved": chunks,
+            "prompt": prompt,
+            "prompt_version": prompt_version,
+            "model": ANSWER_MODEL,
+            "top_k": top_k,
+            "prompt_tokens": reply["prompt_tokens"],
+            "answer_tokens": reply["answer_tokens"],
+            "latency_seconds": round(time.perf_counter() - started, 3),
+            "trace_id": trace_id,
+        }
+
+        summary = {"answer": result["answer"], "citations": result["citations"]}
+        if corpus is not None:
+            result["citation_check"] = check_citations(result["citations"], corpus, chunks)
+            check = result["citation_check"]
+            summary["citation_check"] = {
+                "all_valid": check["all_valid"],
+                "has_citations": check["has_citations"],
+                "invalid": check["invalid"],
+                "not_retrieved": check["not_retrieved"],
+            }
+            if not check["all_valid"]:
+                root.update(level="WARNING", status_message="fabricated citation")
+        root.update(output=summary)
+
+    return result
