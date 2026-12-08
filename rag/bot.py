@@ -33,6 +33,9 @@ PROMPTS = {
 CITATION_PATTERN = re.compile(r"\[\s*([A-Za-z0-9_\-]+)\s*,\s*p\.?\s*(\d+)\s*\]")
 
 
+WARMUP_PROMPT = "Reply with the single word: ready"
+
+
 class AnswerError(Exception):
     """The model could not produce an answer after all retries."""
 
@@ -73,6 +76,21 @@ def extract_citations(answer):
     return seen
 
 
+def ollama_timings(data):
+    """Turn Ollama's nanosecond timing fields into seconds. Missing fields stay None.
+
+    load = loading the model into memory (large on a cold start),
+    prompt_eval = reading the prompt, eval = writing the answer, total = all of it.
+    """
+    timings = {}
+    for name in ("load", "prompt_eval", "eval", "total"):
+        nanoseconds = data.get(f"{name}_duration")
+        timings[f"{name}_seconds"] = (
+            round(nanoseconds / 1e9, 3) if isinstance(nanoseconds, (int, float)) else None
+        )
+    return timings
+
+
 def ask_ollama(prompt, model=ANSWER_MODEL, http_client=None, retries=RETRIES, pause=RETRY_PAUSE):
     """Send the prompt to Ollama. Retries a few times, then raises AnswerError."""
     body = {
@@ -92,12 +110,23 @@ def ask_ollama(prompt, model=ANSWER_MODEL, http_client=None, retries=RETRIES, pa
                 "text": data["message"]["content"].strip(),
                 "prompt_tokens": data.get("prompt_eval_count"),
                 "answer_tokens": data.get("eval_count"),
+                "timings": ollama_timings(data),
             }
         except (httpx.HTTPError, KeyError, ValueError) as error:
             last_error = error
             if attempt < retries:
                 time.sleep(pause)
     raise AnswerError(f"Model call failed after {retries} attempts: {last_error!r}")
+
+
+def warm_up(model=ANSWER_MODEL, http_client=None, retries=RETRIES, pause=RETRY_PAUSE):
+    """Load the model into memory with a tiny request, so real runs do not pay the load time.
+
+    Returns the timings, so the caller can see how long the cold start took.
+    """
+    reply = ask_ollama(WARMUP_PROMPT, model=model, http_client=http_client,
+                       retries=retries, pause=pause)
+    return reply["timings"]
 
 
 def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VERSION,
@@ -136,6 +165,7 @@ def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VER
             step.update(
                 output=reply["text"],
                 usage_details={k: v for k, v in usage.items() if isinstance(v, int)},
+                metadata={"prompt_version": prompt_version, **reply["timings"]},
             )
 
         result = {
@@ -149,6 +179,7 @@ def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VER
             "top_k": top_k,
             "prompt_tokens": reply["prompt_tokens"],
             "answer_tokens": reply["answer_tokens"],
+            "ollama_timings": reply["timings"],
             "latency_seconds": round(time.perf_counter() - started, 3),
             "trace_id": trace_id,
         }
@@ -168,3 +199,10 @@ def answer_question(collection, question, top_k=TOP_K, prompt_version=PROMPT_VER
         root.update(output=summary)
 
     return result
+
+
+if __name__ == "__main__":
+    # `python -m rag.bot` loads the model and prints how long that took.
+    print(f"Warming up {ANSWER_MODEL} ...")
+    for name, seconds in warm_up().items():
+        print(f"  {name:<22}{seconds}")
