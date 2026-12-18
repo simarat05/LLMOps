@@ -16,7 +16,7 @@ No LangChain or similar orchestration framework. Write retrieval and prompting d
 
 ## Models and hardware
 
-- Answering bot: Qwen about 3B via Ollama. Judge: Gemma 3 about 4B via Ollama. Different model families on purpose. The judge only scores; it never writes answers.
+- Answering bot: Llama 3.2 3B via Ollama (`llama3.2:3b`). Judge: Gemma 3 about 4B via Ollama. Different model families on purpose. The judge only scores; it never writes answers.
 - Both run at low or zero temperature.
 - GPU is an RTX 2050 with **4 GB dedicated memory**. Shared GPU memory is just system RAM and does not count. Run the bot and judge one after the other, never together.
 - Never claim a model fits or is fast without a measurement.
@@ -65,7 +65,17 @@ Local command first (exits non-zero on failure), then GitHub Actions enforces it
 
 ## Current repo state
 
-Repo setup only: `download_papers.py` (fetches the five arXiv PDFs into `data/`), a UTF-8 `requirements.txt` of direct dependencies, `README.md`, `PRD.md` and this file. No app, evaluation or CI code exists yet.
+Build steps 1 to 3 are done and step 4 is part done.
+
+- `rag/chunking.py`, `rag/ingest.py`: page-by-page ingestion into ChromaDB with stable chunk IDs
+- `rag/bot.py`: retrieval, versioned prompt, Ollama call with retries and timings, `warm_up()`
+- `rag/citations.py`: plain-code citation check (invalid = fabricated, not_retrieved = flagged only)
+- `rag/api.py`: FastAPI `/ask` and `/health`
+- `rag/tracing.py`: Langfuse tracing (no-op without keys)
+- `rag/golden.py` and `golden/golden_set.json`: golden set v1, 50 questions (5 unanswerable), validated by code. The human spot-check of 20 answers is still open (`spot_checked` is false until the owner verifies)
+- `tests/`: 57 tests
+
+Not built yet: rubric, judge, scoring, run manifest, baseline, CI gate, A/B comparison, Docker Compose.
 
 ## Build order
 
@@ -85,5 +95,12 @@ Repo setup only: `download_papers.py` (fetches the five arXiv PDFs into `data/`)
 
 - Setup: `pip install -r requirements.txt` (inside a virtual environment)
 - Download papers: `python download_papers.py`
+- Build the index (wipes and rebuilds if settings changed): `python -m rag.ingest`
+- Ask one question and see retrieval, answer, citation check and timings: `python ask.py "your question"`
+- Run the API: `uvicorn rag.api:app` (then open `/health` and `/docs`)
+- Check the Langfuse connection: `python -m rag.tracing`
+- Load the answering model and print its load time: `python -m rag.bot`
+- Validate the golden set: `python -m rag.golden`; print the 20 spot-check questions: `python -m rag.golden --spot`
+- Run tests: `python -m pytest -q`
 
 Add new commands here (ingest, run API, run evaluation, run tests) as they are created; do not document commands that have not been built.

@@ -1,6 +1,6 @@
 # PRD: RAG Quality Gate (LLMOps Project)
 
-**Owner:** Simarat  |  **Status:** Draft v4.2 (review merged; Langfuse cloud and self-hosted runner confirmed)  |  **Date:** 2026-12-06  |  **Target:** about 2 months; month 1 is the full-time build, month 2 is integration, repeat runs, documentation and polish
+**Owner:** Simarat  |  **Status:** Draft v4.3 (answering model changed to Llama 3.2 3B)  |  **Date:** 2026-12-08  |  **Target:** about 2 months; month 1 is the full-time build, month 2 is integration, repeat runs, documentation and polish
 
 ## 1. Problem
 
@@ -53,7 +53,7 @@ A developer on a small team shipping a RAG app, who needs to know whether a chan
 
 | Role | Who | Notes |
 |---|---|---|
-| Answering LLM inside the bot | **Qwen, about 3B** (4-bit, via Ollama) | Pretrained, not trained by you. Answers from retrieved passages, not memory |
+| Answering LLM inside the bot | **Llama 3.2 3B** (4-bit, via Ollama) | Pretrained, not trained by you. Answers from retrieved passages, not memory |
 | Judge | **Gemma 3, about 4B** (4-bit, via Ollama) | Different model and family from the bot. **Only scores, never writes answers.** Fallback option: Qwen 3 4B |
 | Answer-key drafter | Claude | Writes the golden set; you spot-check a sample against the papers |
 
@@ -175,8 +175,9 @@ Do not start optional work until steps 1-9 work end to end. Month 2 rule: no new
 | Topic | Decision |
 |---|---|
 | Domain | Five papers on RAG and LLM evaluation |
-| Answering model | Qwen about 3B via Ollama |
-| Judge model | Gemma 3 about 4B via Ollama (different family; scores only) |
+| Answering model | Llama 3.2 3B via Ollama (changed from Qwen about 3B on 2026-12-08: already installed and working; Qwen kept as a possible model A/B test later) |
+| Judge model | Gemma 3 about 4B via Ollama (different family from Llama; scores only) |
+| Ollama timings | Load, prompt-eval, eval and total times recorded per answer; model warmed up before official runs so cold starts never enter latency numbers. Measured 2026-12-08: cold load 11.5 s, warm 0.02 s |
 | Temperature | Low or zero for bot and judge |
 | Answer key | Drafted by Claude, spot-checked by you |
 | Metric definitions (G1) | Accepted; one rubric shared by judge and you |
@@ -236,7 +237,7 @@ flowchart TB
 
     subgraph APP["2. RAG bot - FastAPI"]
         direction LR
-        Q["Question"] --> RET["Retrieve<br/>top chunks"] --> PR["Versioned<br/>prompt"] --> LLM["Qwen ~3B<br/>temperature low"] --> ANS["Answer +<br/>citations"]
+        Q["Question"] --> RET["Retrieve<br/>top chunks"] --> PR["Versioned<br/>prompt"] --> LLM["Llama 3.2 3B<br/>temperature low"] --> ANS["Answer +<br/>citations"]
     end
 
     TR["3. Tracing - Langfuse<br/>chunks, prompt, latency, tokens, errors"]
