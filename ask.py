@@ -25,5 +25,6 @@ print(f"\nTokens in/out: {result['prompt_tokens']}/{result['answer_tokens']}, "
       f"latency: {result['latency_seconds']}s")
 print("\nCITATION CHECK:", result["citation_check"])
 print("\nTRACE ID:", result["trace_id"])
+print("OLLAMA TIMINGS:", result["ollama_timings"])
 
 tracing.flush()
