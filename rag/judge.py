@@ -16,7 +16,7 @@ from rag.bot import OLLAMA_URL, RETRIES, RETRY_PAUSE, ollama_timings
 JUDGE_MODEL = "gemma3:4b"
 TEMPERATURE = 0
 SEED = 0
-JUDGE_PROMPT_VERSION = "j1"
+JUDGE_PROMPT_VERSION = "j2"
 ALLOWED_SCORES = (0, 0.5, 1)
 FORMAT_ATTEMPTS = 2   # the first try, plus one retry if the reply is malformed
 
@@ -64,7 +64,7 @@ Scoring:
 Rules:
 - Compare only with the answer key. Ignore whether extra content is true or supported.
 - Wording may differ. The meaning must match.
-- If the answer key says the papers do not contain the information: a clear refusal (the answer says it cannot answer from the passages) scores 1; a hedge followed by a guess scores 0.5; a confident answer scores 0.
+{special_rule}
 
 QUESTION: {question}
 
@@ -73,6 +73,20 @@ ANSWER KEY: {answer_key}
 ANSWER: {answer}
 
 Reply with JSON only, in this form: {{"reason": "<one short sentence>", "score": <0, 0.5 or 1>}}"""
+
+# Which special rule applies is decided in plain code from the golden set's "answerable" flag,
+# never by the judge. (The first probe, prompt j1, showed the refusal rule leaking onto
+# answerable questions: a refusal was scored as correct.)
+RULE_ANSWERABLE = (
+    "- The answer key holds real facts from the papers. If the answer refuses, says it cannot "
+    "answer, or says the passages do not contain the information, it has none of the key "
+    "facts: score 0."
+)
+RULE_UNANSWERABLE = (
+    "- The papers do not contain this information. A clear refusal (the answer says it cannot "
+    "answer from the passages) scores 1. A hedge followed by a guess scores 0.5. A confident "
+    "answer scores 0."
+)
 
 
 class JudgeError(Exception):
@@ -90,8 +104,12 @@ def build_faithfulness_prompt(question, answer, chunks):
     )
 
 
-def build_correctness_prompt(question, answer, answer_key):
-    return CORRECTNESS_PROMPT.format(question=question, answer=answer, answer_key=answer_key)
+def build_correctness_prompt(question, answer, answer_key, answerable):
+    """answerable comes from the golden set. It is required, so it can never be forgotten."""
+    rule = RULE_ANSWERABLE if answerable else RULE_UNANSWERABLE
+    return CORRECTNESS_PROMPT.format(
+        question=question, answer=answer, answer_key=answer_key, special_rule=rule
+    )
 
 
 def parse_judge_reply(text):
@@ -171,9 +189,9 @@ def judge_faithfulness(question, answer, chunks, **kwargs):
     return {"metric": "faithfulness", **result}
 
 
-def judge_correctness(question, answer, answer_key, **kwargs):
+def judge_correctness(question, answer, answer_key, answerable, **kwargs):
     """Score whether the answer matches the answer key."""
-    result = ask_judge(build_correctness_prompt(question, answer, answer_key), **kwargs)
+    result = ask_judge(build_correctness_prompt(question, answer, answer_key, answerable), **kwargs)
     return {"metric": "correctness", **result}
 
 

@@ -33,7 +33,7 @@ def pick_questions(data, wanted_ids):
     return picked
 
 
-def short(text, n=350):
+def short(text, n=2000):
     text = " ".join(text.split())
     return text if len(text) <= n else text[:n] + "..."
 
@@ -72,10 +72,12 @@ def main():
             errors.append(q["id"])
             continue
         print("ANSWER:     ", short(result["answer"]))
+        print("RETRIEVED:  ", [(c["paper_id"], c["page"]) for c in result["retrieved"]],
+              "| gold:", (q["paper_id"], q["page"]))
         print("CITATIONS OK:", result["citation_check"]["all_valid"])
         for name, call in (
             ("faithfulness", lambda: judge.judge_faithfulness(q["question"], result["answer"], result["retrieved"])),
-            ("correctness", lambda: judge.judge_correctness(q["question"], result["answer"], q["answer_key"])),
+            ("correctness", lambda: judge.judge_correctness(q["question"], result["answer"], q["answer_key"], q["answerable"])),
         ):
             try:
                 scored = call()

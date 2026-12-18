@@ -66,15 +66,32 @@ def test_faithfulness_prompt_has_passages_and_answer_but_not_the_answer_key():
 
 
 def test_correctness_prompt_has_answer_and_key_but_not_the_passages():
-    prompt = build_correctness_prompt("What is faithfulness?", "It is grounding.", "Grounding in context.")
+    prompt = build_correctness_prompt("What is faithfulness?", "It is grounding.", "Grounding in context.", True)
     assert "Grounding in context." in prompt
     assert "It is grounding." in prompt
     assert "PASSAGES" not in prompt
 
 
 def test_prompts_show_the_required_reply_shape():
-    prompt = build_correctness_prompt("q", "a", "k")
+    prompt = build_correctness_prompt("q", "a", "k", True)
     assert '{"reason":' in prompt and "0, 0.5 or 1" in prompt
+
+
+def test_answerable_questions_score_a_refusal_as_zero_and_never_mention_credit_for_it():
+    prompt = build_correctness_prompt("q", "I cannot answer.", "Three dimensions.", True)
+    assert "score 0" in prompt
+    assert "A clear refusal" not in prompt
+
+
+def test_unanswerable_questions_give_a_refusal_full_credit():
+    prompt = build_correctness_prompt("q", "I cannot answer.", "Not in the papers.", False)
+    assert "A clear refusal" in prompt and "scores 1" in prompt
+    assert "none of the key facts" not in prompt
+
+
+def test_answerable_flag_is_required_so_it_cannot_be_forgotten():
+    with pytest.raises(TypeError):
+        build_correctness_prompt("q", "a", "k")
 
 
 # --- calling the judge ---
@@ -129,7 +146,7 @@ def test_judge_functions_label_the_metric():
     client, _ = fake_ollama([good(1)])
     assert judge_faithfulness("q", "a", CHUNKS, http_client=client, pause=0)["metric"] == "faithfulness"
     client, _ = fake_ollama([good(0)])
-    assert judge_correctness("q", "a", "key", http_client=client, pause=0)["metric"] == "correctness"
+    assert judge_correctness("q", "a", "key", True, http_client=client, pause=0)["metric"] == "correctness"
 
 
 def test_warm_up_returns_timings():
